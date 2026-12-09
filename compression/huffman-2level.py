@@ -2,12 +2,9 @@ import heapq, time
 from collections import Counter
 
 # Global constants and variables
-TEXT_FILE_PATH = "testdata1.lzb"
-COMPRESSED_FILE_PATH = "testdata1.hf2"
-TEST_DECODE_PATH = "testdata1.out"
-#WINDOW_SIZE = 65534
-#ESCAPE_CHAR_INDEX = 65535
-#KEY_LENGTH = 5
+TEXT_FILE_PATH = "testdata2.lzb"
+COMPRESSED_FILE_PATH = "testdata2.hf2"
+TEST_DECODE_PATH = "testdata2.out"
 input_array = bytearray()  # input byte array
 hfm_array = bytearray()    # compressed output array
 
