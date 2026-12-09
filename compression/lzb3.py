@@ -8,10 +8,10 @@ import time
 from collections import deque
 
 # Global constants and variables
-TEXT_FILE_PATH = "testdata1.txt"
-COMPRESSED_FILE_PATH = "testdata1.lzb"
-TEST_DECODE_PATH = "testdata1.out"
-WINDOW_SIZE = 16777214
+TEXT_FILE_PATH = "testdata2.phrase_replaced"
+COMPRESSED_FILE_PATH = "testdata2.lzb"
+TEST_DECODE_PATH = "testdata2.out"
+WINDOW_SIZE = 16777214  # 3-bytes - 1bit (maximum distance that can be encoded with 3 bytes)
 ESCAPE_CHAR_INDEX = 16777215
 KEY_LENGTH = 6
 MAX_CANDIDATES = 256  # max previous positions kept per hash key (speed vs. compression trade-off)
@@ -19,9 +19,29 @@ input_array = bytearray()  # input byte array
 lzb_array = bytearray()    # compressed output array
 
 def read_unsigned_byte_array(path: str) -> bytearray:
-    '''Reads the contents of a file as an unsigned byte array and returns it.'''
-    with open(path, "rb") as file:
-        return bytearray(file.read())
+    '''
+    Reads the contents of a file as an unsigned byte array and returns it.
+    If the file cannot be opened or read (missing, no permission, is a directory, etc.),
+    prints the reason and exits with status 1.
+    '''
+    try:
+        with open(path, "rb") as file:
+            return bytearray(file.read())
+    except OSError as error:
+        print(f"Error: cannot read '{path}': {error.strerror or error}")
+        raise SystemExit(1)
+
+def write_unsigned_byte_array(path: str, data: bytearray) -> None:
+    '''
+    Writes the byte array to a file.
+    If the file cannot be opened or written, prints the reason and exits with status 1.
+    '''
+    try:
+        with open(path, "wb") as file:
+            file.write(data)
+    except OSError as error:
+        print(f"Error: cannot write '{path}': {error.strerror or error}")
+        raise SystemExit(1)
 
 def find_least_used_byte(data: bytearray) -> tuple[int, int]:
     '''
@@ -134,6 +154,9 @@ def lz_encode(byte_array: bytearray) -> bytearray:
             output_array.append(escape_char)
             output_array.extend(match_index.to_bytes(3, "big"))
             output_array.append(match_length)
+            # Debug check
+            if match_length < KEY_LENGTH:
+                raise ValueError(f"Invalid match length {match_length} at index {input_index}")
         
         # Update our hash table for the next input index
         if match_index == -1:
