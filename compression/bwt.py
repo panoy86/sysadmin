@@ -1,10 +1,34 @@
-BLOCK_LENGTH = 10000 #10k
-INPUT_FILE = "testdata1.txt"
-OUTPUT_FILE = "testdata1.bwt"
-DECODED_FILE = "testdata1.out" # Use for comparing original input file to ensure correctness after decoding
+BLOCK_LENGTH = 1024
+INPUT_FILE = "testdata2.txt"
+OUTPUT_FILE = "testdata2.bwt"
+DECODED_FILE = "testdata2.out" # Use for comparing original input file to ensure correctness after decoding
 
+def read_unsigned_byte_array(path: str) -> bytearray:
+    '''
+    Reads the contents of a file as an unsigned byte array and returns it.
+    If the file cannot be opened or read (missing, no permission, is a directory, etc.),
+    prints the reason and exits with status 1.
+    '''
+    try:
+        with open(path, "rb") as file:
+            return bytearray(file.read())
+    except OSError as error:
+        print(f"Error: cannot read '{path}': {error.strerror or error}")
+        raise SystemExit(1)
 
-def bwt_encode(text):
+def write_unsigned_byte_array(path: str, data: bytearray) -> None:
+    '''
+    Writes the byte array to a file.
+    If the file cannot be opened or written, prints the reason and exits with status 1.
+    '''
+    try:
+        with open(path, "wb") as file:
+            file.write(data)
+    except OSError as error:
+        print(f"Error: cannot write '{path}': {error.strerror or error}")
+        raise SystemExit(1)
+
+def bwt_encode_block(text):
     """Encode a text block (1..BLOCK_LENGTH chars) as (last_column, original_row)."""
     n = len(text)
     if not 0 < n <= BLOCK_LENGTH:
@@ -14,82 +38,79 @@ def bwt_encode(text):
     last_column = "".join(text[(i - 1) % n] for i in order)
     return last_column, order.index(0)
 
-def bwt_decode(last_column, original_row):
-	"""Decode a block produced by bwt_encode()."""
-	n = len(last_column)
-	if not 0 < n <= BLOCK_LENGTH:
-		raise ValueError(f"last_column must be between 1 and {BLOCK_LENGTH} characters long")
-	if not isinstance(original_row, int) or not 0 <= original_row < n:
-		raise ValueError("original_row must be an integer within the block")
+def bwt_decode_block(last_column, original_row):
+    """Decode a block produced by bwt_encode_block()."""
+    n = len(last_column)
+    if not 0 < n <= BLOCK_LENGTH:
+        raise ValueError(f"last_column must be between 1 and {BLOCK_LENGTH} characters long")
+    if not isinstance(original_row, int) or not 0 <= original_row < n:
+        raise ValueError("original_row must be an integer within the block")
 
-	counts = {}
-	occurrence = []
-	for char in last_column:
-		occurrence.append(counts.get(char, 0))
-		counts[char] = counts.get(char, 0) + 1
+    counts = {}
+    occurrence = []
+    for char in last_column:
+        occurrence.append(counts.get(char, 0))
+        counts[char] = counts.get(char, 0) + 1
 
-	first_row = {}
-	offset = 0
-	for char in sorted(counts):
-		first_row[char] = offset
-		offset += counts[char]
+    first_row = {}
+    offset = 0
+    for char in sorted(counts):
+        first_row[char] = offset
+        offset += counts[char]
 
-	row = original_row
-	result = []
-	for _ in range(n):
-		char = last_column[row]
-		result.append(char)
-		row = first_row[char] + occurrence[row]
-	return "".join(reversed(result))
+    row = original_row
+    result = []
+    for _ in range(n):
+        char = last_column[row]
+        result.append(char)
+        row = first_row[char] + occurrence[row]
+    return "".join(reversed(result))
 
-def print_progress(done, total, width=40):
-    """Draw a one-line progress bar showing `done` of `total` blocks finished."""
-    filled = width * done // total if total else width
-    bar = "#" * filled + "-" * (width - filled)
-    pct = 100 * done // total if total else 100
-    print(f"\r[{bar}] {done}/{total} blocks ({pct}%)", end="", flush=True)
+def bwt_encode(byte_array: bytearray) -> bytearray:
+    """Encode data in blocks. Each block: 4-byte row, 4-byte length (little endian), then last column."""
+    output = bytearray()
+    total = len(byte_array)
+    for i in range(0, total, BLOCK_LENGTH):
+        block = bytes(byte_array[i:i + BLOCK_LENGTH]).decode("latin-1")
+        last_column, original_row = bwt_encode_block(block)
+        output += original_row.to_bytes(4, "little")
+        output += len(last_column).to_bytes(4, "little")
+        output += last_column.encode("latin-1")
+        # Show progress
+        done = min(i + BLOCK_LENGTH, total)
+        percent = done * 100 // total
+        filled = done * 50 // total
+        print(f"\rEncoding: [{'#' * filled}{'-' * (50 - filled)}] {percent}%", end="", flush=True)
+    if total:
+        print()
+    return output
+
+def bwt_decode(byte_array: bytearray) -> bytearray:
+    decoded_blocks = []
+    offset = 0
+    while offset < len(byte_array):
+        if len(byte_array) - offset < 8:
+            raise ValueError("incomplete block header")
+        original_row = int.from_bytes(byte_array[offset:offset + 4], "little")
+        block_length = int.from_bytes(byte_array[offset + 4:offset + 8], "little")
+        offset += 8
+        if block_length > len(byte_array) - offset:
+            raise ValueError("incomplete block data")
+        last_column = bytes(byte_array[offset:offset + block_length]).decode("latin-1")
+        offset += block_length
+        decoded_blocks.append(bwt_decode_block(last_column, original_row))
+    return bytearray("".join(decoded_blocks).encode("latin-1"))
 
 def main():
-    # latin-1 maps 1 byte <-> 1 char, so any file round-trips safely
-    with open(INPUT_FILE, "r", encoding="latin-1", newline="") as f:
-        text = f.read()
-
-    blocks = [text[i:i + BLOCK_LENGTH] for i in range(0, len(text), BLOCK_LENGTH)]
-    print(f"Input size: {len(text)}, blocks: {len(blocks)}")
-
-    results = []  # (original_row, last_column) per block
-    for n, block in enumerate(blocks):
-        print_progress(n, len(blocks))
-        last_column, original_row = bwt_encode(block)
-        results.append((original_row, last_column))
-    print_progress(len(blocks), len(blocks))
-    print()
-
-    # Per block: 4-byte original_row, 4-byte block length, then the last column
-    with open(OUTPUT_FILE, "wb") as f:
-        for original_row, last_column in results:
-            data = last_column.encode("latin-1")
-            f.write(original_row.to_bytes(4, "little"))
-            f.write(len(data).to_bytes(4, "little"))
-            f.write(data)
-    print(f"Wrote {OUTPUT_FILE}")
+    # Start the BWT encoding process
+    input_data = read_unsigned_byte_array(INPUT_FILE)
+    bwt_data = bwt_encode(input_data)
+    write_unsigned_byte_array(OUTPUT_FILE, bwt_data)
 
     # Decode the file to verify correctness
-    with open(OUTPUT_FILE, "rb") as f:
-        decoded_blocks = []
-        while True:
-            original_row_bytes = f.read(4)
-            if not original_row_bytes:
-                break
-            original_row = int.from_bytes(original_row_bytes, "little")
-            block_length = int.from_bytes(f.read(4), "little")
-            last_column = f.read(block_length).decode("latin-1")
-            decoded_blocks.append(bwt_decode(last_column, original_row))
-
-    with open(DECODED_FILE, "w", encoding="latin-1", newline="") as f:
-        f.write("".join(decoded_blocks))
-    print(f"Wrote {DECODED_FILE}")
-    print(f"Manually compare {INPUT_FILE} and {DECODED_FILE}")
+    decoded_data = bwt_decode(bwt_data)
+    write_unsigned_byte_array(DECODED_FILE, decoded_data)
+    print("Round trip OK" if decoded_data == input_data else "Round trip FAILED")
 
 if __name__ == "__main__":
     main()
