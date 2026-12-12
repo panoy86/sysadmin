@@ -1,6 +1,6 @@
-INPUT_FILE = "testdata2.lzb"
-OUTPUT_FILE = "testdata2.by1"
-DECODED_FILE = "testdata2.out" # Use for comparing original input file to ensure correctness after decoding
+INPUT_FILE = "testdata1.txt"
+OUTPUT_FILE = "testdata1.by1"
+DECODED_FILE = "testdata1.out" # Use for comparing original input file to ensure correctness after decoding
 
 def read_unsigned_byte_array(path: str) -> bytearray:
     '''
@@ -40,6 +40,7 @@ def write_unsigned_byte_array(path: str, data: bytearray) -> None:
 # Encoder and decoder run the identical model, so decoding is exact.
 # ---------------------------------------------------------------------------
 import math
+import time
 
 MAX_ORDER = 5          # contexts of 0..4 previous bytes
 ALPHA = 0.4            # Beta prior pseudo-count per outcome
@@ -134,7 +135,13 @@ def bayesian_decode(data: bytearray) -> bytearray:
     model = _BayesModel()
     x1, x2 = 0, 0xFFFFFFFF
     out = bytearray()
-    for _ in range(n):
+    last_percent = -1
+    for index in range(n):
+        percent = index * 100 // n
+        if percent != last_percent:
+            last_percent = percent
+            filled = percent * 50 // 100
+            print(f"\rDecoding: [{'#' * filled}{'-' * (50 - filled)}] {percent}%", end="", flush=True)
         byte = 0
         for _ in range(8):
             xmid = _split(x1, x2, model.predict())
@@ -154,13 +161,21 @@ def bayesian_decode(data: bytearray) -> bytearray:
                 x = ((x << 8) & 0xFFFFFFFF) | padded[pos]
                 pos += 1
         out.append(byte)
+    if n:
+        print(f"\rDecoding: [{'#' * 50}] 100%", flush=True)
     return out
 
 
 if __name__ == "__main__":
     original = read_unsigned_byte_array(INPUT_FILE)
+    print(f"Read {len(original)} bytes from {INPUT_FILE}")
+    start_time = time.perf_counter()
     compressed = bayesian_encode(original)
+    print(f"Time spent: {(time.perf_counter() - start_time) / 60:.2f} minutes")
+    print(f"Compressed to {len(compressed)} bytes.")
+    print(f"Compression ratio: {len(compressed) / len(original):.2f}")
     write_unsigned_byte_array(OUTPUT_FILE, compressed)
+    # Decode
     decoded = bayesian_decode(compressed)
     write_unsigned_byte_array(DECODED_FILE, decoded)
     print(f"{len(original)} -> {len(compressed)} bytes "

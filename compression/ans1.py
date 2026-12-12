@@ -1,8 +1,8 @@
-TEXT_FILE_PATH = "testdata1.lzb"
-COMPRESSED_FILE_PATH = "testdata1.ans"
-TEST_DECODE_PATH = "testdata1.out"
+TEXT_FILE_PATH = "testdata2.txt"
+COMPRESSED_FILE_PATH = "testdata2.an1"
+TEST_DECODE_PATH = "testdata2.out"
 
-# Byte-oriented rANS (Asymmetric Numeral Systems) codec.
+# Byte-oriented ANS (Asymmetric Numeral Systems) codec.
 _MAGIC = b"ANS1"
 _SCALE_BITS = 12
 _SCALE = 1 << _SCALE_BITS

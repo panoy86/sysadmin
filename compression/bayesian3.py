@@ -1,7 +1,8 @@
 import struct
 from collections import Counter
+import time
 
-INPUT_FILE = "testdata2.phrase_replaced1"
+INPUT_FILE = "testdata2.txt"
 OUTPUT_FILE = "testdata2.by3"
 DECODED_FILE = "testdata2.out" # Use for comparing original input file to ensure correctness after decoding
 
@@ -317,7 +318,10 @@ def bayesian_word_decode(data: bytearray, alpha: float = 0.5, beta: float = 1.0)
 
 if __name__ == "__main__":
     original = read_unsigned_byte_array(INPUT_FILE)
+    print(f"Read {len(original)} bytes from {INPUT_FILE}")
+    start_time = time.perf_counter()
     compressed = bayesian_word_encode(original)
+    print(f"Time spent: {(time.perf_counter() - start_time) / 60:.2f} minutes")
     write_unsigned_byte_array(OUTPUT_FILE, compressed)
     decoded = bayesian_word_decode(compressed)
     write_unsigned_byte_array(DECODED_FILE, decoded)
