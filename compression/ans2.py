@@ -1,4 +1,5 @@
 TEXT_FILE_PATH = "testdata2.txt"
+TEXT_FILE_PATH = "testdata2.phrase_replaced1"
 COMPRESSED_FILE_PATH = "testdata2.an2"
 TEST_DECODE_PATH = "testdata2.out"
 
@@ -29,11 +30,12 @@ def write_unsigned_byte_array(path: str, data: bytearray) -> None:
 
 # ---------------------------------------------------------------------------------------------
 # Tabled Asymmetric Numeral Systems (tANS) with a 3-byte window: every byte is coded with a table
-# chosen by the two bytes before it (the context), so the three bytes (2 of context + current) matter.
+# chosen by the CONTEXT_LENGTH bytes before it (the context). With the default of 2 the window is 3 bytes.
 # ---------------------------------------------------------------------------------------------
 from array import array
 from collections import Counter
 
+CONTEXT_LENGTH = 2        # number of previous bytes used as context (0 = one table for the whole stream)
 TABLE_LOG = 11            # every context uses a table of L = 2**TABLE_LOG states
 TABLE_SIZE = 1 << TABLE_LOG
 
@@ -75,12 +77,13 @@ def _spread_symbols(freqs: dict[int, int]) -> list[int]:
 
 def tans_encode(byte_array: bytes) -> bytearray:
     '''
-    Compresses a byte stream with tANS using a context of the previous 2 bytes.
+    Compresses a byte stream with tANS using a context of the previous CONTEXT_LENGTH bytes.
     Output format (all integers big-endian):
       - 4 bytes: original length in bytes
+      - 1 byte: context length n used (the decoder reads it from here, not from CONTEXT_LENGTH)
       - 4 bytes: number of contexts C that occur in the data
       - for each of the C contexts, ascending:
-          2 bytes: context value, (byte[i-2] << 8) | byte[i-1]  (missing history counts as 0)
+          n bytes: the previous n bytes as one big-endian number (missing history counts as 0)
           2 bytes: number of symbols N in the context
           N entries of 3 bytes: symbol (1 byte) + normalised frequency (2 bytes)
       - 2 bytes: final encoder state
@@ -90,9 +93,14 @@ def tans_encode(byte_array: bytes) -> bytearray:
     return: The compressed byte array.
     '''
     total = len(byte_array)
+    n = CONTEXT_LENGTH
+    if not 0 <= n <= 8:
+        raise ValueError("CONTEXT_LENGTH must be between 0 and 8")
+    mask = (1 << (8 * n)) - 1
     output = bytearray(total.to_bytes(4, "big"))
+    output.append(n)
 
-    # Count symbols per 2-byte context
+    # Count symbols per context
     context_counts: dict[int, Counter] = {}
     ctx = 0
     for b in byte_array:
@@ -100,7 +108,7 @@ def tans_encode(byte_array: bytes) -> bytearray:
         if counter is None:
             counter = context_counts[ctx] = Counter()
         counter[b] += 1
-        ctx = ((ctx << 8) | b) & 0xFFFF
+        ctx = ((ctx << 8) | b) & mask
 
     # Build the encoding table of every context and write its frequencies to the header
     output.extend(len(context_counts).to_bytes(4, "big"))
@@ -108,7 +116,7 @@ def tans_encode(byte_array: bytes) -> bytearray:
     tables: dict[int, tuple[dict[int, tuple[int, int]], array]] = {}
     for context in sorted(context_counts):
         freqs = _normalize_freqs(context_counts[context])
-        output.extend(context.to_bytes(2, "big"))
+        output.extend(context.to_bytes(n, "big"))
         output.extend(len(freqs).to_bytes(2, "big"))
         starts: dict[int, tuple[int, int]] = {}
         start = 0
@@ -135,7 +143,8 @@ def tans_encode(byte_array: bytes) -> bytearray:
             percent = (total - 1 - i) * 100 // total
             filled = percent // 2
             print(f"\rEncoding: [{'#' * filled}{'-' * (50 - filled)}] {percent}%", end="", flush=True)
-        ctx = (((byte_array[i - 2] << 8) if i >= 2 else 0) | (byte_array[i - 1] if i >= 1 else 0))
+        # the n bytes before position i; a shorter slice at the start equals zero-padded history
+        ctx = int.from_bytes(byte_array[max(0, i - n):i], "big")
         starts, slots = tables[ctx]
         freq, start = starts[byte_array[i]]
         nb = state.bit_length() - freq.bit_length()
@@ -170,20 +179,22 @@ def tans_decode(compressed: bytes) -> bytearray:
     '''
     Decompresses a byte stream produced by tans_encode.
     Rebuilds each context's decoding table from the stored frequencies, then walks the bit stream
-    forward, using the two previously decoded bytes to pick the table.
+    forward, using the previously decoded bytes (the stored context length) to pick the table.
     param compressed: The compressed byte array.
     return: The decompressed byte array.
     '''
     total = int.from_bytes(compressed[0:4], "big")
-    context_count = int.from_bytes(compressed[4:8], "big")
-    pos = 8
+    n = compressed[4]
+    mask = (1 << (8 * n)) - 1
+    context_count = int.from_bytes(compressed[5:9], "big")
+    pos = 9
 
     # Each entry packs: symbol (8 bits) | bits to read (4 bits) << 8 | base state << 12
     decode_tables: dict[int, array] = {}
     for _ in range(context_count):
-        context = int.from_bytes(compressed[pos:pos + 2], "big")
-        count = int.from_bytes(compressed[pos + 2:pos + 4], "big")
-        pos += 4
+        context = int.from_bytes(compressed[pos:pos + n], "big")
+        count = int.from_bytes(compressed[pos + n:pos + n + 2], "big")
+        pos += n + 2
         freqs = {}
         for _ in range(count):
             freqs[compressed[pos]] = int.from_bytes(compressed[pos + 1:pos + 3], "big")
@@ -228,7 +239,7 @@ def tans_decode(compressed: bytes) -> bytearray:
         acc &= (1 << acc_bits) - 1
         state = (entry >> 12) + bits
         output.append(sym)
-        ctx = ((ctx << 8) | sym) & 0xFFFF
+        ctx = ((ctx << 8) | sym) & mask
     print(f"\rDecoding: [{'#' * 50}] 100%")
     return output
 
