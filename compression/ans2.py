@@ -1,7 +1,7 @@
-TEXT_FILE_PATH = "testdata2.txt"
-TEXT_FILE_PATH = "testdata2.phrase_replaced1"
-COMPRESSED_FILE_PATH = "testdata2.an2"
-TEST_DECODE_PATH = "testdata2.out"
+TEXT_FILE_PATH = "testdata1.txt"
+#TEXT_FILE_PATH = "testdata2.phrase_replaced1"
+COMPRESSED_FILE_PATH = "testdata1.an2"
+TEST_DECODE_PATH = "testdata1.out"
 
 def read_unsigned_byte_array(path: str) -> bytearray:
     '''

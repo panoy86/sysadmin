@@ -28,7 +28,6 @@ def write_unsigned_byte_array(path: str, data: bytearray) -> None:
         raise SystemExit(1)
 
 
-
 # ---------------------------------------------------------------------------
 # Bayesian compression with a Group Normal-Jeffreys prior (BC-GNJ)
 # (Louizos, Ullrich & Welling, "Bayesian Compression for Deep Learning", 2017)

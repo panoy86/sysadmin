@@ -1,6 +1,6 @@
-INPUT_FILE = "testdata1.txt"
-OUTPUT_FILE = "testdata1.by1"
-DECODED_FILE = "testdata1.out" # Use for comparing original input file to ensure correctness after decoding
+INPUT_FILE = "testdata2.rep"
+OUTPUT_FILE = "testdata2.by1"
+DECODED_FILE = "testdata2.out" # Use for comparing original input file to ensure correctness after decoding
 
 def read_unsigned_byte_array(path: str) -> bytearray:
     '''
@@ -42,7 +42,7 @@ def write_unsigned_byte_array(path: str, data: bytearray) -> None:
 import math
 import time
 
-MAX_ORDER = 5          # contexts of 0..4 previous bytes
+MAX_ORDER = 7          # contexts of 0..6 previous bytes
 ALPHA = 0.4            # Beta prior pseudo-count per outcome
 FORGET = 0.97          # decay of log-posterior (lets weights adapt to the data)
 PROB_BITS = 16
@@ -176,8 +176,8 @@ if __name__ == "__main__":
     print(f"Compression ratio: {len(compressed) / len(original):.2f}")
     write_unsigned_byte_array(OUTPUT_FILE, compressed)
     # Decode
-    decoded = bayesian_decode(compressed)
-    write_unsigned_byte_array(DECODED_FILE, decoded)
-    print(f"{len(original)} -> {len(compressed)} bytes "
-          f"({len(compressed) / max(1, len(original)):.2%}), "
-          f"roundtrip {'OK' if decoded == original else 'MISMATCH'}")
+    #decoded = bayesian_decode(compressed)
+    #write_unsigned_byte_array(DECODED_FILE, decoded)
+    #print(f"{len(original)} -> {len(compressed)} bytes "
+    #      f"({len(compressed) / max(1, len(original)):.2%}), "
+    #      f"roundtrip {'OK' if decoded == original else 'MISMATCH'}")

@@ -2,7 +2,7 @@ import struct
 from collections import Counter
 import time
 
-INPUT_FILE = "testdata2.txt"
+INPUT_FILE = "testdata2.rep"
 OUTPUT_FILE = "testdata2.by3"
 DECODED_FILE = "testdata2.out" # Use for comparing original input file to ensure correctness after decoding
 
