@@ -9,7 +9,7 @@
 import time
 
 # Global constants and variables
-INPUT_FILE_PATH = "testdata2.rep"
+INPUT_FILE_PATH = "testdata2.bwt"
 ENCODED_FILE_PATH = "testdata2.ppm2"
 DECODED_FILE_PATH = "testdata2.out"
 
@@ -163,13 +163,22 @@ class _Decoder:
             self.value = (self.value << 1) | self._bit()
 
 
+def _print_progress(label: str, completed: int, total: int) -> int:
+    percent = completed * 100 // total if total else 100
+    filled = completed * 50 // total if total else 50
+    print(f"\r{label}: [{'#' * filled}{'-' * (50 - filled)}] {percent}%", end="", flush=True)
+    return percent
+
+
 def ppm_encode(data: bytearray) -> bytearray:
     '''
     Compresses data with PPMC (order 0..4, exclusions) + arithmetic coding.
     Output: 4-byte big-endian original length followed by the coded bits.
     '''
     model, enc = _PPMModel(), _Encoder()
-    for sym in data:
+    data_length = len(data)
+    last_percent = _print_progress("Encoding", 0, data_length)
+    for index, sym in enumerate(data, 1):
         excluded = set()
         done = False
         for d in model.levels():
@@ -193,6 +202,10 @@ def ppm_encode(data: bytearray) -> bytearray:
             rest = [s for s in range(256) if s not in excluded]
             enc.encode(rest.index(sym), 1, len(rest))
         model.update(sym)
+        percent = index * 100 // data_length
+        if percent != last_percent:
+            last_percent = _print_progress("Encoding", index, data_length)
+    print()
     return bytearray(len(data).to_bytes(4, "big")) + enc.finish()
 
 
@@ -203,7 +216,8 @@ def ppm_decode(data: bytearray) -> bytearray:
     n = int.from_bytes(data[:4], "big")
     model, dec = _PPMModel(), _Decoder(bytes(data[4:]))
     out = bytearray()
-    for _ in range(n):
+    last_percent = _print_progress("Decoding", 0, n)
+    for index in range(1, n + 1):
         excluded = set()
         sym = None
         for d in model.levels():
@@ -232,6 +246,10 @@ def ppm_decode(data: bytearray) -> bytearray:
             dec.consume(i, 1, len(rest))
         out.append(sym)
         model.update(sym)
+        percent = index * 100 // n
+        if percent != last_percent:
+            last_percent = _print_progress("Decoding", index, n)
+    print()
     return out
 
 

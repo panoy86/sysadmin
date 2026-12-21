@@ -2,7 +2,7 @@
 import time
 
 # Global constants and variables
-INPUT_FILE_PATH = "testdata2.rep"
+INPUT_FILE_PATH = "testdata2.ppm3"
 ENCODED_FILE_PATH = "testdata2.ppm1"
 DECODED_FILE_PATH = "testdata2.out"
 
