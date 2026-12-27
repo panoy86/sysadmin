@@ -1,7 +1,48 @@
-TEXT_FILE_PATH = "testdata1.txt"
-#TEXT_FILE_PATH = "testdata2.phrase_replaced1"
-COMPRESSED_FILE_PATH = "testdata1.an2"
-TEST_DECODE_PATH = "testdata1.out"
+# Adaptive order-N (0 to 255, default 5) rANS compressor
+# Best compression rate so far
+
+from array import array
+import time
+import helper_functions as hf # pyright: ignore[reportMissingImports]
+
+
+INPUT_FILE = "testdata2.txt"    # 2878 KB - txt
+#INPUT_FILE = "testdata2.bwt"   # 4133 KB - txt+bwt 64kb-bwt
+                                # 3954 KB - txt+bwt 128kb-bwt
+                                # 3771 KB - txt+bwt 256kb-bwt
+INPUT_FILE = "testdata2.mtf"    # 3776 KB - txt+bwt+mtf
+                                # 3429 KB - txt+bwt+mtf 256kb-bwt
+#INPUT_FILE = "testdata2.mtf"   # 4056 KB - txt+bwt+rle+mtf
+INPUT_FILE = "testdata2.rle"    # 3984 KB - txt+bwt+rle 256kb-bwt
+ENCODED_FILE = "testdata2.an2"
+DECODED_FILE = "testdata2.out"
+
+# Number of previous bytes each byte's probability is conditioned on (0 = order-0).
+# The model is adaptive: encoder and decoder both start empty and learn the same
+# statistics as they go, so no frequency tables are stored in the file. The order is
+# stored in the file (one byte), so decoding does not depend on this setting.
+ORDER = 5
+
+# Adaptive rANS (Asymmetric Numeral Systems) codec with an order-N context model.
+#
+# Model, identical on both sides:
+#   * Every context (the previous ORDER bytes) keeps counts for the bytes seen after
+#     it, plus an ESCAPE symbol whose count is the number of distinct bytes seen.
+#   * A byte seen in its context is coded from that context's counts.
+#   * Otherwise (or if the context is new) the byte is coded from an adaptive order-0
+#     model over all 256 bytes; for a known context an ESCAPE is coded first.
+#   * After each byte the counts are increased by _INCREMENT (a larger value adapts
+#     faster to the most recent statistics).
+#
+# rANS decodes in the opposite order to encoding, but the adaptive model must be
+# updated in file order. So the encoder first runs the model forwards to record each
+# coded event as (cumulative, frequency), then feeds them to rANS in reverse.
+_SCALE_BITS = 15                # every distribution is scaled to sum to 2**15
+_SCALE = 1 << _SCALE_BITS
+_RANS_L = 1 << 23               # lower bound of the normalised state interval
+_MAX_ORDER = 255                # the order is stored in one header byte
+_INCREMENT = 2                  # count added each time a byte is seen
+_MAX_COUNT = 1 << 13            # halve a table's counts when one exceeds this
 
 def read_unsigned_byte_array(path: str) -> bytearray:
     '''
@@ -28,235 +69,214 @@ def write_unsigned_byte_array(path: str, data: bytearray) -> None:
         print(f"Error: cannot write '{path}': {error.strerror or error}")
         raise SystemExit(1)
 
-# ---------------------------------------------------------------------------------------------
-# Tabled Asymmetric Numeral Systems (tANS) with a 3-byte window: every byte is coded with a table
-# chosen by the CONTEXT_LENGTH bytes before it (the context). With the default of 2 the window is 3 bytes.
-# ---------------------------------------------------------------------------------------------
-from array import array
-from collections import Counter
+def _print_progress(label: str, done: int, total: int) -> None:
+    percent = done * 100 // total if total else 100
+    filled = percent // 2
+    print(f"\r{label}: [{'#' * filled}{'-' * (50 - filled)}] {percent}%", end="", flush=True)
 
-CONTEXT_LENGTH = 2        # number of previous bytes used as context (0 = one table for the whole stream)
-TABLE_LOG = 11            # every context uses a table of L = 2**TABLE_LOG states
-TABLE_SIZE = 1 << TABLE_LOG
-
-
-def _normalize_freqs(counts: dict[int, int]) -> dict[int, int]:
+def _scaled(counts):
     '''
-    Scales symbol counts so they sum to exactly TABLE_SIZE, keeping every present symbol >= 1.
+    Scales a list of counts so the frequencies sum to exactly _SCALE, each at least 1.
+    Deterministic, so the encoder and decoder derive identical frequencies.
     '''
-    total = sum(counts.values())
-    freqs = {s: max(1, c * TABLE_SIZE // total) for s, c in counts.items()}
-    diff = TABLE_SIZE - sum(freqs.values())
-    if diff > 0:
-        freqs[max(freqs, key=freqs.get)] += diff  # give the leftover to the most frequent symbol
-    while diff < 0:
-        for s in sorted(freqs, key=freqs.get, reverse=True):
-            take = min(freqs[s] - 1, -diff)
-            freqs[s] -= take
-            diff += take
-            if diff == 0:
-                break
+    spare = _SCALE - len(counts)
+    total = sum(counts)
+    freqs = [1 + c * spare // total for c in counts]
+    freqs[counts.index(max(counts))] += _SCALE - sum(freqs)   # rounding leftover
     return freqs
 
+class _Model:
+    '''Adaptive order-N model shared by the encoder and the decoder.'''
 
-def _spread_symbols(freqs: dict[int, int]) -> list[int]:
-    '''
-    Spreads each symbol over the TABLE_SIZE states in proportion to its frequency.
-    Encoder and decoder both call this with the same (sorted) freqs, so the layout is identical.
-    '''
-    step = (TABLE_SIZE >> 1) + (TABLE_SIZE >> 3) + 3  # odd, so it visits every state exactly once
-    mask = TABLE_SIZE - 1
-    table = [0] * TABLE_SIZE
-    pos = 0
-    for sym in sorted(freqs):
-        for _ in range(freqs[sym]):
-            table[pos] = sym
-            pos = (pos + step) & mask
-    return table
+    def __init__(self, order):
+        self.mask = (1 << (8 * order)) - 1
+        self.ctx = 0                  # previous `order` bytes (zeros before the start)
+        self.contexts = {}            # ctx -> {byte: count}
+        self.order0 = [1] * 256       # fallback counts, every byte starts codable
 
+    def context_dist(self):
+        '''(bytes, frequencies) for the current context, the last frequency being the
+        escape; (None, None) if this context has not occurred yet.'''
+        seen = self.contexts.get(self.ctx)
+        if seen is None:
+            return None, None
+        counts = list(seen.values())
+        counts.append(len(seen))      # escape count
+        return list(seen), _scaled(counts)
 
-def tans_encode(byte_array: bytes) -> bytearray:
-    '''
-    Compresses a byte stream with tANS using a context of the previous CONTEXT_LENGTH bytes.
-    Output format (all integers big-endian):
-      - 4 bytes: original length in bytes
-      - 1 byte: context length n used (the decoder reads it from here, not from CONTEXT_LENGTH)
-      - 4 bytes: number of contexts C that occur in the data
-      - for each of the C contexts, ascending:
-          n bytes: the previous n bytes as one big-endian number (missing history counts as 0)
-          2 bytes: number of symbols N in the context
-          N entries of 3 bytes: symbol (1 byte) + normalised frequency (2 bytes)
-      - 2 bytes: final encoder state
-      - the renormalisation bits, MSB first, last byte zero-padded
-    tANS encodes in reverse, so the bits are written back to front and the decoder reads forward.
-    param byte_array: The data to compress.
-    return: The compressed byte array.
-    '''
-    total = len(byte_array)
-    n = CONTEXT_LENGTH
-    if not 0 <= n <= 8:
-        raise ValueError("CONTEXT_LENGTH must be between 0 and 8")
-    mask = (1 << (8 * n)) - 1
-    output = bytearray(total.to_bytes(4, "big"))
-    output.append(n)
+    def order0_dist(self):
+        return _scaled(self.order0)
 
-    # Count symbols per context
-    context_counts: dict[int, Counter] = {}
-    ctx = 0
-    for b in byte_array:
-        counter = context_counts.get(ctx)
-        if counter is None:
-            counter = context_counts[ctx] = Counter()
-        counter[b] += 1
-        ctx = ((ctx << 8) | b) & mask
+    def update(self, symbol):
+        seen = self.contexts.get(self.ctx)
+        if seen is None:
+            seen = self.contexts[self.ctx] = {}
+        seen[symbol] = seen.get(symbol, 0) + _INCREMENT
+        if seen[symbol] > _MAX_COUNT:
+            for key in seen:
+                seen[key] = (seen[key] + 1) >> 1
+        self.order0[symbol] += _INCREMENT
+        if self.order0[symbol] > _MAX_COUNT:
+            self.order0 = [(c + 1) >> 1 for c in self.order0]
+        self.ctx = ((self.ctx << 8) | symbol) & self.mask
 
-    # Build the encoding table of every context and write its frequencies to the header
-    output.extend(len(context_counts).to_bytes(4, "big"))
-    # context -> ({symbol: (freq, start)}, slots), where slots[start + rank] is the state index of that rank
-    tables: dict[int, tuple[dict[int, tuple[int, int]], array]] = {}
-    for context in sorted(context_counts):
-        freqs = _normalize_freqs(context_counts[context])
-        output.extend(context.to_bytes(n, "big"))
-        output.extend(len(freqs).to_bytes(2, "big"))
-        starts: dict[int, tuple[int, int]] = {}
-        start = 0
-        for sym in sorted(freqs):
-            output.append(sym)
-            output.extend(freqs[sym].to_bytes(2, "big"))
-            starts[sym] = (freqs[sym], start)
-            start += freqs[sym]
-        symbol_at = _spread_symbols(freqs)
-        slots = array("H", bytes(2 * TABLE_SIZE))
-        fill = {sym: starts[sym][1] for sym in starts}
-        for index, sym in enumerate(symbol_at):  # ascending index == ascending rank of each symbol
-            slots[fill[sym]] = index
-            fill[sym] += 1
-        tables[context] = (starts, slots)
+def _write_varint(value: int) -> bytes:
+    out = bytearray()
+    while value >= 0x80:
+        out.append((value & 0x7F) | 0x80)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
 
-    # Encode back to front, collecting (bits, bit count) chunks
-    chunk_bits = array("H")
-    chunk_len = array("B")
-    state = TABLE_SIZE
-    step = max(1, total // 100)
-    for i in range(total - 1, -1, -1):
-        if (total - 1 - i) % step == 0:
-            percent = (total - 1 - i) * 100 // total
-            filled = percent // 2
-            print(f"\rEncoding: [{'#' * filled}{'-' * (50 - filled)}] {percent}%", end="", flush=True)
-        # the n bytes before position i; a shorter slice at the start equals zero-padded history
-        ctx = int.from_bytes(byte_array[max(0, i - n):i], "big")
-        starts, slots = tables[ctx]
-        freq, start = starts[byte_array[i]]
-        nb = state.bit_length() - freq.bit_length()
-        v = state >> nb
-        if v < freq:
-            nb -= 1
-            v = state >> nb
-        chunk_bits.append(state & ((1 << nb) - 1))
-        chunk_len.append(nb)
-        state = TABLE_SIZE + slots[start + v - freq]
+def _read_varint(data: bytes, pos: int):
+    value = shift = 0
+    while True:
+        byte = data[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return value, pos
+        shift += 7
+        if shift > 63:
+            raise ValueError("invalid length")
 
-    output.extend(state.to_bytes(2, "big"))
+def ans_encode(data, order=None):
+    """Encode a bytes-like stream. The output starts with only the order and length."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise TypeError("data must be bytes-like")
+    data = bytes(data)
+    if order is None:
+        order = ORDER
+    if not 0 <= order <= _MAX_ORDER:
+        raise ValueError(f"order must be between 0 and {_MAX_ORDER}")
 
-    # The decoder runs forward, so write the chunks in reverse order of creation
-    bit_buffer = 0
-    bit_count = 0
-    for k in range(len(chunk_len) - 1, -1, -1):
-        nb = chunk_len[k]
-        bit_buffer = (bit_buffer << nb) | chunk_bits[k]
-        bit_count += nb
-        while bit_count >= 8:
-            bit_count -= 8
-            output.append((bit_buffer >> bit_count) & 0xFF)
-        bit_buffer &= (1 << bit_count) - 1
-    if bit_count:
-        output.append((bit_buffer << (8 - bit_count)) & 0xFF)
-    print(f"\rEncoding: [{'#' * 50}] 100%")
-    return output
-
-
-def tans_decode(compressed: bytes) -> bytearray:
-    '''
-    Decompresses a byte stream produced by tans_encode.
-    Rebuilds each context's decoding table from the stored frequencies, then walks the bit stream
-    forward, using the previously decoded bytes (the stored context length) to pick the table.
-    param compressed: The compressed byte array.
-    return: The decompressed byte array.
-    '''
-    total = int.from_bytes(compressed[0:4], "big")
-    n = compressed[4]
-    mask = (1 << (8 * n)) - 1
-    context_count = int.from_bytes(compressed[5:9], "big")
-    pos = 9
-
-    # Each entry packs: symbol (8 bits) | bits to read (4 bits) << 8 | base state << 12
-    decode_tables: dict[int, array] = {}
-    for _ in range(context_count):
-        context = int.from_bytes(compressed[pos:pos + n], "big")
-        count = int.from_bytes(compressed[pos + n:pos + n + 2], "big")
-        pos += n + 2
-        freqs = {}
-        for _ in range(count):
-            freqs[compressed[pos]] = int.from_bytes(compressed[pos + 1:pos + 3], "big")
-            pos += 3
-        symbol_at = _spread_symbols(freqs)
-        next_value = dict(freqs)
-        table = array("I", bytes(4 * TABLE_SIZE))
-        for index in range(TABLE_SIZE):
-            sym = symbol_at[index]
-            v = next_value[sym]
-            next_value[sym] = v + 1
-            nb = TABLE_LOG - (v.bit_length() - 1)
-            table[index] = sym | (nb << 8) | ((v << nb) << 12)
-        decode_tables[context] = table
-
-    state = int.from_bytes(compressed[pos:pos + 2], "big")
-    pos += 2
-    output = bytearray()
-    if total == 0:
-        return output
-
-    data = compressed
-    end = len(data)
-    acc = 0          # bit accumulator
-    acc_bits = 0
-    ctx = 0
-    step = max(1, total // 100)
-    for i in range(total):
+    # Pass 1: run the model forwards, recording each coded event as (cumulative, frequency)
+    total_length = len(data)
+    model = _Model(order)
+    cumulatives, frequencies = array("H"), array("H")
+    step = max(1, total_length // 100)
+    for i, symbol in enumerate(data):
         if i % step == 0:
-            percent = i * 100 // total
-            filled = percent // 2
-            print(f"\rDecoding: [{'#' * filled}{'-' * (50 - filled)}] {percent}%", end="", flush=True)
-        entry = decode_tables[ctx][state - TABLE_SIZE]
-        sym = entry & 0xFF
-        nb = (entry >> 8) & 0xF
-        while acc_bits < nb:
-            acc = (acc << 8) | (data[pos] if pos < end else 0)
-            pos += 1
-            acc_bits += 8
-        acc_bits -= nb
-        bits = (acc >> acc_bits) & ((1 << nb) - 1)
-        acc &= (1 << acc_bits) - 1
-        state = (entry >> 12) + bits
-        output.append(sym)
-        ctx = ((ctx << 8) | sym) & mask
-    print(f"\rDecoding: [{'#' * 50}] 100%")
-    return output
+            _print_progress("Modelling", i, total_length)
+        keys, freqs = model.context_dist()
+        coded = False
+        if keys is not None:
+            if symbol in keys:
+                k = keys.index(symbol)
+                cumulatives.append(sum(freqs[:k]))
+                frequencies.append(freqs[k])
+                coded = True
+            else:                                          # escape to order-0
+                cumulatives.append(_SCALE - freqs[-1])
+                frequencies.append(freqs[-1])
+        if not coded:
+            freqs = model.order0_dist()
+            cumulatives.append(sum(freqs[:symbol]))
+            frequencies.append(freqs[symbol])
+        model.update(symbol)
+    if total_length:
+        _print_progress("Modelling", total_length, total_length)
+        print()
 
+    # Pass 2: rANS-encode the events in reverse so the decoder reads them in order.
+    # Bytes are emitted in reverse order too and flipped at the end.
+    state = _RANS_L
+    emitted = bytearray()
+    x_max_base = (_RANS_L >> _SCALE_BITS) << 8
+    for j in range(len(frequencies) - 1, -1, -1):
+        frequency, cumulative = frequencies[j], cumulatives[j]
+        threshold = x_max_base * frequency
+        while state >= threshold:
+            emitted.append(state & 0xFF)
+            state >>= 8
+        state = ((state // frequency) << _SCALE_BITS) + state % frequency + cumulative
+
+    header = bytes([order]) + _write_varint(total_length)
+    return header + state.to_bytes(4, "little") + bytes(reversed(emitted))
+
+def ans_decode(encoded):
+    """Decode an ``ans_encode`` result. Raises ValueError for invalid/truncated input."""
+    if not isinstance(encoded, (bytes, bytearray, memoryview)):
+        raise TypeError("encoded data must be bytes-like")
+    encoded = bytes(encoded)
+    try:
+        order = encoded[0]
+        length, offset = _read_varint(encoded, 1)
+    except IndexError as error:
+        raise ValueError("invalid or truncated ANS data") from error
+    if offset + 4 > len(encoded):
+        raise ValueError("invalid or truncated ANS data")
+    state = int.from_bytes(encoded[offset:offset + 4], "little")
+    offset += 4
+    if state < _RANS_L:
+        raise ValueError("invalid ANS state")
+
+    def decode_step(freqs):
+        '''Decodes one event against `freqs`; returns its index.'''
+        nonlocal state, offset
+        slot = state & (_SCALE - 1)
+        cumulative = 0
+        for k, frequency in enumerate(freqs):
+            if slot < cumulative + frequency:
+                break
+            cumulative += frequency
+        state = frequency * (state >> _SCALE_BITS) + slot - cumulative
+        while state < _RANS_L:
+            state = (state << 8) | encoded[offset]
+            offset += 1
+        return k
+
+    model = _Model(order)
+    output = bytearray()
+    step = max(1, length // 100)
+    try:
+        for i in range(length):
+            if i % step == 0:
+                _print_progress("Decoding", i, length)
+            keys, freqs = model.context_dist()
+            symbol = None
+            if keys is not None:
+                k = decode_step(freqs)
+                if k < len(keys):
+                    symbol = keys[k]                       # otherwise: escape to order-0
+            if symbol is None:
+                symbol = decode_step(model.order0_dist())
+            output.append(symbol)
+            model.update(symbol)
+    except IndexError as error:
+        raise ValueError("truncated ANS data") from error
+    if length:
+        _print_progress("Decoding", length, length)
+        print()
+
+    if offset != len(encoded) or state != _RANS_L:
+        raise ValueError("invalid ANS data")
+    return bytes(output)
 
 def main():
-    import time
-    original = read_unsigned_byte_array(TEXT_FILE_PATH)
-    print(f"Read {len(original)} bytes from {TEXT_FILE_PATH}")
+    # Read the input text file
+    input_data = read_unsigned_byte_array(INPUT_FILE)
+    print(f"Adaptive ANS (order {ORDER}), read {len(input_data) // (1024 * 1024)} MB from {INPUT_FILE}")
+
+    # Encode the data
     start_time = time.perf_counter()
-    encoded = tans_encode(original)
-    print(f"Time spent: {(time.perf_counter() - start_time) / 60:.2f} minutes")
-    print(f"Compressed to {len(encoded)} bytes.")
-    print(f"Compression ratio: {len(encoded) / max(1, len(original)):.2f}")
-    write_unsigned_byte_array(COMPRESSED_FILE_PATH, encoded)
-    decoded = tans_decode(read_unsigned_byte_array(COMPRESSED_FILE_PATH))
-    write_unsigned_byte_array(TEST_DECODE_PATH, decoded)
-    print(f"Round trip {'OK' if decoded == original else 'MISMATCH'}")
+    encoded_data = ans_encode(input_data)
+    print(f"Encoding time: {time.perf_counter() - start_time:.2f} seconds")
+    print(f"Compression ratio: {len(encoded_data) / len(input_data):.2%}, size {len(encoded_data) // 1024} KB")
+    write_unsigned_byte_array(ENCODED_FILE, encoded_data)
+
+    # Decode the data back
+    start_time = time.perf_counter()
+    decoded_data = ans_decode(encoded_data)
+    end_time = time.perf_counter()
+    print(f"Decoding time: {end_time - start_time:.2f} seconds")
+    write_unsigned_byte_array(DECODED_FILE, decoded_data)
+
+    # Verify that the original and decoded data are the same
+    if (input_data == decoded_data):
+        print("Verification passed: decoded data matches the original.")
+    else:
+        print("Verification failed: decoded data does not match the original.")
 
 if __name__ == "__main__":
     main()

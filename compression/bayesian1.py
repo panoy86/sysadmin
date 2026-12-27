@@ -1,5 +1,5 @@
-INPUT_FILE = "testdata2.rep"
-OUTPUT_FILE = "testdata2.by1"
+INPUT_FILE = "testdata2.txt"
+ENCODED_FILE = "testdata2.by1"
 DECODED_FILE = "testdata2.out" # Use for comparing original input file to ensure correctness after decoding
 
 def read_unsigned_byte_array(path: str) -> bytearray:
@@ -42,7 +42,7 @@ def write_unsigned_byte_array(path: str, data: bytearray) -> None:
 import math
 import time
 
-MAX_ORDER = 7          # contexts of 0..6 previous bytes
+MAX_ORDER = 5          # contexts of 0..6 previous bytes
 ALPHA = 0.4            # Beta prior pseudo-count per outcome
 FORGET = 0.97          # decay of log-posterior (lets weights adapt to the data)
 PROB_BITS = 16
@@ -167,17 +167,27 @@ def bayesian_decode(data: bytearray) -> bytearray:
 
 
 if __name__ == "__main__":
-    original = read_unsigned_byte_array(INPUT_FILE)
-    print(f"Read {len(original)} bytes from {INPUT_FILE}")
+    input_data = read_unsigned_byte_array(INPUT_FILE)
+    print(f"Bayesian1, read {len(input_data) / (1024 * 1024):.2f} MB from {INPUT_FILE}")
     start_time = time.perf_counter()
-    compressed = bayesian_encode(original)
+    compressed = bayesian_encode(input_data)
     print(f"Time spent: {(time.perf_counter() - start_time) / 60:.2f} minutes")
-    print(f"Compressed to {len(compressed)} bytes.")
-    print(f"Compression ratio: {len(compressed) / len(original):.2f}")
-    write_unsigned_byte_array(OUTPUT_FILE, compressed)
+    print(f"Compressed to {len(compressed) / (1024):.2f} KB.")
+    print(f"Compression ratio: {len(compressed) / len(input_data):.2%}")
+    write_unsigned_byte_array(ENCODED_FILE, compressed)
+    
     # Decode
-    #decoded = bayesian_decode(compressed)
-    #write_unsigned_byte_array(DECODED_FILE, decoded)
-    #print(f"{len(original)} -> {len(compressed)} bytes "
-    #      f"({len(compressed) / max(1, len(original)):.2%}), "
-    #      f"roundtrip {'OK' if decoded == original else 'MISMATCH'}")
+    decoded = bayesian_decode(compressed)
+    write_unsigned_byte_array(DECODED_FILE, decoded)
+    print(f"{len(input_data)} -> {len(compressed)} bytes "
+          f"({len(compressed) / max(1, len(input_data)):.2%}), "
+          f"roundtrip {'OK' if decoded == input_data else 'MISMATCH'}")
+
+
+'''
+Bayesian1, read 9.54 MB from testdata2.txt
+Encoding: [##################################################] 100%
+Time spent: 9.39 minutes
+Compressed to 2779.59 KB.
+Compression ratio: 28.46%
+'''

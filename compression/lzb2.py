@@ -9,7 +9,7 @@ from collections import deque
 
 # Global constants and variables
 TEXT_FILE_PATH = "testdata1.txt"
-COMPRESSED_FILE_PATH = "testdata1.lzb"
+COMPRESSED_FILE_PATH = "testdata1.lz2"
 TEST_DECODE_PATH = "testdata1.out"
 WINDOW_SIZE = 65534
 ESCAPE_CHAR_INDEX = 65535
@@ -198,12 +198,11 @@ def main():
     # Read the input file and start the LZ compression
     global input_array, lzb_array
     input_array = read_unsigned_byte_array(TEXT_FILE_PATH)
-    print(f"Read {len(input_array)} bytes from the input file.")
+    print(f"LZB2, read {len(input_array) / (1024 * 1024):.2f} MB from {TEXT_FILE_PATH}.")
     start_time = time.perf_counter()
     lzb_array = lz_encode(input_array)
-    print(f"Time spent: {(time.perf_counter() - start_time) / 60:.2f} minutes")
-    print(f"Compressed to {len(lzb_array)} bytes.")
-    print(f"Compression ratio: {len(lzb_array) / len(input_array):.2f}")
+    print(f"Time spent: {(time.perf_counter() - start_time):.2f} seconds")
+    print(f"Compression ratio: {len(lzb_array) / len(input_array):.2%} with a size of {len(lzb_array) // 1024} KB")
     # Save the compressed output to a file
     with open(COMPRESSED_FILE_PATH, "wb") as f:
         f.write(lzb_array)
@@ -213,7 +212,10 @@ def main():
     decoded = lz_decode(input_array)
     with open(TEST_DECODE_PATH, "wb") as f:
         f.write(decoded)
-    print(f"Compare {TEXT_FILE_PATH} with {TEST_DECODE_PATH}")
+    if decoded != read_unsigned_byte_array(TEXT_FILE_PATH):
+        print("Round-trip check failed: decoded output does not match the original input.")
+    else:
+        print("Round-trip check passed.")
 
 if __name__ == "__main__":
     main()

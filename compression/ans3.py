@@ -1,7 +1,9 @@
 
+# Static order-3 rANS compressor
+
 import time
 
-TEXT_FILE_PATH = "testdata2.rep"
+TEXT_FILE_PATH = "testdata2.txt"
 COMPRESSED_FILE_PATH = "testdata2.an3"
 TEST_DECODE_PATH = "testdata2.out"
 
@@ -33,10 +35,10 @@ def write_unsigned_byte_array(path: str, data: bytearray) -> None:
         raise SystemExit(1)
 
 # ---------------------------------------------------------------------------
-# Range Asymmetric Numeral Systems (rANS), static order-2 model
+# Range Asymmetric Numeral Systems (rANS), static order-3 model
 #
-# The probability of each byte is conditioned on the two bytes before it,
-# (prev2 << 8) | prev1 (missing history at the start of the data is zero).
+# The probability of each byte is conditioned on the three bytes before it,
+# (prev3 << 16) | (prev2 << 8) | prev1 (missing history at the start of the data is zero).
 # Each context that occurs has its own frequency table summing to PROB_SCALE.
 # ---------------------------------------------------------------------------
 import struct
@@ -46,7 +48,7 @@ from collections import Counter
 PROB_BITS = 12                  # frequencies are scaled to sum to 2**PROB_BITS
 PROB_SCALE = 1 << PROB_BITS
 RANS_L = 1 << 23                # lower bound of the normalised state interval
-CTX_MASK = 0xFFFF               # two bytes of context
+CTX_MASK = 0xFFFFFF             # three bytes of context
 
 
 def print_progress(label: str, done: int, total: int, last_percent: int) -> int:
@@ -83,26 +85,27 @@ def normalize(counts: dict) -> dict:
 
 def build_models(data: bytearray) -> dict:
     '''
-    Returns {context: {symbol: frequency}} for every 2-byte context that occurs.
+    Returns {context: {symbol: frequency}} for every 3-byte context that occurs.
     '''
     prev1 = b"\x00" + bytes(data[:-1])
     prev2 = b"\x00\x00" + bytes(data[:-2])
+    prev3 = b"\x00\x00\x00" + bytes(data[:-3])
     per_context = {}
-    for (p2, p1, sym), count in Counter(zip(prev2, prev1, data)).items():
-        per_context.setdefault((p2 << 8) | p1, {})[sym] = count
+    for (p3, p2, p1, sym), count in Counter(zip(prev3, prev2, prev1, data)).items():
+        per_context.setdefault((p3 << 16) | (p2 << 8) | p1, {})[sym] = count
     return {ctx: normalize(c) for ctx, c in per_context.items()}
 
 
 def pack_header(total: int, models: dict) -> bytearray:
     '''
     Header layout: original length (uint64), number of contexts (uint32), then for
-    each context in ascending order: context (uint16), symbol count (uint16), and
-    (uint8 symbol, uint16 frequency) pairs.
+    each context in ascending order: context (3 bytes: uint8 high, uint16 low),
+    symbol count (uint16), and (uint8 symbol, uint16 frequency) pairs.
     '''
     header = bytearray(struct.pack(">QI", total, len(models)))
     for ctx in sorted(models):
         model = models[ctx]
-        header += struct.pack(">HH", ctx, len(model))
+        header += struct.pack(">BHH", ctx >> 16, ctx & 0xFFFF, len(model))
         for sym in sorted(model):
             header += struct.pack(">BH", sym, model[sym])
     return header
@@ -114,8 +117,9 @@ def unpack_header(encoded: bytearray):
     pos = 12
     models = {}
     for _ in range(context_count):
-        ctx, n = struct.unpack_from(">HH", encoded, pos)
-        pos += 4
+        ctx_hi, ctx_lo, n = struct.unpack_from(">BHH", encoded, pos)
+        ctx = (ctx_hi << 16) | ctx_lo
+        pos += 5
         model = {}
         for _ in range(n):
             sym, freq = struct.unpack_from(">BH", encoded, pos)
@@ -129,7 +133,7 @@ def unpack_header(encoded: bytearray):
 
 def rans_encode(data: bytearray) -> bytearray:
     '''
-    Compresses data with order-2 rANS. Output layout:
+    Compresses data with order-3 rANS. Output layout:
         header | 4-byte final state | renormalisation bytes
     '''
     total = len(data)
@@ -163,8 +167,10 @@ def rans_encode(data: bytearray) -> bytearray:
 
     for i in range(total - 1, -1, -1):
         s = data[i]
-        if i > 1:
-            ctx = (data[i - 2] << 8) | data[i - 1]
+        if i > 2:
+            ctx = (data[i - 3] << 16) | (data[i - 2] << 8) | data[i - 1]
+        elif i == 2:
+            ctx = (data[0] << 8) | data[1]
         else:
             ctx = data[0] if i == 1 else 0
         f, c = table[ctx][s]
