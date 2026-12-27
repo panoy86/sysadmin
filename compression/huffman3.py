@@ -1,10 +1,12 @@
+# Static three-level Huffman coding implementation with order-2 context (prediction based on previous two symbols)
+
 import heapq, time
 from collections import Counter
 
 # Global constants and variables
-TEXT_FILE_PATH = "testdata2.txt"
-COMPRESSED_FILE_PATH = "testdata2.hf3"
-TEST_DECODE_PATH = "testdata2.out"
+TEXT_FILE_PATH = "testdata1.an2"
+COMPRESSED_FILE_PATH = "testdata1.hf3"
+TEST_DECODE_PATH = "testdata1.out"
 
 def read_unsigned_byte_array(path: str) -> bytearray:
     '''
@@ -80,7 +82,7 @@ def canonical_codes(lengths: dict[int, int]) -> dict[int, tuple[int, int]]:
     return codes
 
 
-def huffman_3level_encode(byte_array: bytes) -> bytearray:
+def huffman_order2_encode(byte_array: bytes) -> bytearray:
     '''
     Context-based Huffman compression with a 2-byte context (3 bytes in view:
     the two previous bytes plus the current one). The context, (prev2 << 8) | prev1,
@@ -112,6 +114,9 @@ def huffman_3level_encode(byte_array: bytes) -> bytearray:
         freqs[b] += 1
         ctx = ((ctx << 8) | b) & 0xFFFF
 
+    # Debug: print size of context frequency table
+    print(f"Number of contexts: {len(context_freqs)} with {sum(len(freqs) for freqs in context_freqs.values())} context/symbol entries")
+
     # Level 2: build a canonical code table per context and write its lengths
     output.extend(len(context_freqs).to_bytes(4, "big"))
     tables: dict[int, dict[int, tuple[int, int]]] = {}
@@ -123,6 +128,9 @@ def huffman_3level_encode(byte_array: bytes) -> bytearray:
             output.append(sym)
             output.append(codes[sym][1])
         tables[context] = codes
+
+    # Debug: print size of canonical code tables
+    print(f"Number of canonical code tables: {len(tables)}, header size (stored tables) is {len(output) / 1024:.2f} KB")
 
     # Encode the data using the table selected by the previous two bytes
     bit_buffer = 0
@@ -148,9 +156,9 @@ def huffman_3level_encode(byte_array: bytes) -> bytearray:
     print(f"\rEncoding: [{'#' * 50}] 100%")
     return output
 
-def huffman_3level_decode(compressed: bytes) -> bytearray:
+def huffman_order2_decode(compressed: bytes) -> bytearray:
     '''
-    Decompresses a byte stream produced by huffman_3level_encode.
+    Decompresses a byte stream produced by huffman_order2_encode.
     Rebuilds each context's canonical code table from the stored code lengths,
     then decodes the bit stream, using the previous two decoded bytes to pick the table.
     param compressed: The compressed byte array.
@@ -204,17 +212,18 @@ def huffman_3level_decode(compressed: bytes) -> bytearray:
 
 def main():
     input_array = read_unsigned_byte_array(TEXT_FILE_PATH)
-    print(f"Read {len(input_array)} bytes from {TEXT_FILE_PATH}")
+    print(f"Huffman3, read {len(input_array)} bytes from {TEXT_FILE_PATH}")
+
+    # Compress and measure time
     start_time = time.perf_counter()
-    hfm_array = huffman_3level_encode(input_array)
+    hfm_array = huffman_order2_encode(input_array)
     print(f"Time spent: {(time.perf_counter() - start_time) / 60:.2f} minutes")
-    print(f"Compressed to {len(hfm_array)} bytes.")
-    print(f"Compression ratio: {len(hfm_array) / len(input_array):.2f}")
+    print(f"Compression ratio: {len(hfm_array) / len(input_array):.2%} with a size of {len(hfm_array) / 1024:.2f} KB")
     write_unsigned_byte_array(COMPRESSED_FILE_PATH, hfm_array)
     
     # Round-trip check: decode and manually compare to the original
     input_encoded = read_unsigned_byte_array(COMPRESSED_FILE_PATH)
-    decoded = huffman_3level_decode(input_encoded)
+    decoded = huffman_order2_decode(input_encoded)
     with open(TEST_DECODE_PATH, "wb") as f:
         f.write(decoded)
     print(f"Compare {TEXT_FILE_PATH} with {TEST_DECODE_PATH}")

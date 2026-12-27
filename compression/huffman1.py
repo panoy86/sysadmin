@@ -1,11 +1,13 @@
+# Static Huffman coding implementation with order-0 context (no prediction based on previous symbols)
+
 import heapq
 from collections import Counter
 import time
 
 # Global constants and variables
-TEXT_FILE_PATH = "testdata2.txt"
-COMPRESSED_FILE_PATH = "testdata2.hf1"
-TEST_DECODE_PATH = "testdata2.out"
+INPUT_FILE = "testdata1.an2"
+ENCODED_FILE = "testdata1.hf1"
+DECODED_FILE = "testdata1.out"
 
 def read_unsigned_byte_array(path: str) -> bytearray:
     '''
@@ -119,21 +121,21 @@ def huffman_encode(byte_array: bytes) -> bytearray:
 
 def main():
     global input_array, hfm_array
-    input_array = read_unsigned_byte_array(TEXT_FILE_PATH)
-    print(f"Read {len(input_array)} bytes from the input file {TEXT_FILE_PATH}.")
+    input_array = read_unsigned_byte_array(INPUT_FILE)
+    print(f"Read {len(input_array)} bytes from the input file {INPUT_FILE}.")
     start_time = time.perf_counter()
     hfm_array = huffman_encode(input_array)
     print(f"Time spent: {(time.perf_counter() - start_time) / 60:.2f} minutes")
     print(f"Compression ratio: {len(hfm_array) / len(input_array):.2f} size of {len(hfm_array)} bytes")
-    with open(COMPRESSED_FILE_PATH, "wb") as f:
+    with open(ENCODED_FILE, "wb") as f:
         f.write(hfm_array)
     
     # Round-trip check: decode and manually compare to the original
-    #input_array = read_unsigned_byte_array(COMPRESSED_FILE_PATH)
+    #input_array = read_unsigned_byte_array(ENCODED_FILE)
     #decoded = huffman_decode(input_array)
-    #with open(TEST_DECODE_PATH, "wb") as f:
+    #with open(DECODED_FILE, "wb") as f:
     #    f.write(decoded)
-    #print(f"Compare {TEXT_FILE_PATH} with {TEST_DECODE_PATH}")
+    #print(f"Compare {INPUT_FILE} with {DECODED_FILE}")
 
 if __name__ == "__main__":
     main()

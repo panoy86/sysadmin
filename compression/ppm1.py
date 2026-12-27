@@ -2,9 +2,9 @@
 import time
 
 # Global constants and variables
-INPUT_FILE_PATH = "testdata2.ppm3"
-ENCODED_FILE_PATH = "testdata2.ppm1"
-DECODED_FILE_PATH = "testdata2.out"
+INPUT_FILE_PATH = "testdata1.txt"
+ENCODED_FILE_PATH = "testdata1.ppm1"
+DECODED_FILE_PATH = "testdata1.out"
 
 #------------------------------------------------------------------------------
 # Utility functions for reading and writing unsigned byte arrays
@@ -397,17 +397,19 @@ def ppm_decode(data: bytes) -> bytearray:
 
 def main():
     # Read the input file and show stats
+    max_order = 8
     input_data = read_unsigned_byte_array(INPUT_FILE_PATH)
-    print(f"PPM1, read {len(input_data)} bytes from {INPUT_FILE_PATH}")
+    print(f"PPM1 (max order {max_order}), read {len(input_data)} bytes from {INPUT_FILE_PATH}")
 
     # Start the encoding and who time it took, plus compression ratio
     start_time = time.perf_counter()
-    encoded_data = ppm_encode(input_data, 6)
+    encoded_data = ppm_encode(input_data, max_order)
     end_time = time.perf_counter()
     elapsed_time = end_time - start_time
     compression_ratio = len(encoded_data) / len(input_data) if input_data else 0
     print(f"PPM1 encoding took {elapsed_time:.2f} seconds")
     print(f"Compression ratio: {compression_ratio:.2%}, with encoded data size at {len(encoded_data)/1024:.2f} KB")
+    write_unsigned_byte_array(ENCODED_FILE_PATH, encoded_data)
 
     # Decode the encoded data and write to the output file, compare with the original
     output_data = ppm_decode(encoded_data)

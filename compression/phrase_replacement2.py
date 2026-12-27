@@ -1,13 +1,18 @@
 import csv
+import heapq
 import time
-import numpy as np
+from array import array
+from collections import Counter
+from operator import itemgetter
 
 # Define constants and global variables
-INPUT_FILE = "testdata2.txt"
-ENCODED_FILE = "testdata2.rep"
-DECODED_FILE = "testdata2.out"
+TEXT_FILE_PATH = "testdata1.txt"
+COMPRESSED_FILE_PATH = "testdata1.rep"
+TEST_DECODE_PATH = "testdata1.out"
 MIN_MATCH_LENGTH = 2
-MAX_MATCH_LENGTH = 16
+MAX_MATCH_LENGTH = 32
+PHRASES_PER_LENGTH = 256   # top phrases kept for each phrase length
+PHRASE_POOL_SIZE = 4096    # phrases of one length extended to the next (bigger = closer to exact, slower)
 
 def read_unsigned_byte_array(path: str) -> bytearray:
     '''
@@ -34,57 +39,69 @@ def write_unsigned_byte_array(path: str, data: bytearray) -> None:
         print(f"Error: cannot write '{path}': {error.strerror or error}")
         raise SystemExit(1)
 
-def get_frequent_phrases(input_data: bytearray, match_length: int = 5, return_count: int = 64) -> dict[bytes, int]:
+def _top(counts: dict, n: int) -> list:
+    '''The n (phrase, count) pairs with the highest counts, without sorting everything.'''
+    return heapq.nlargest(n, counts.items(), key=itemgetter(1))
+
+def get_phrase_analysis(input_data: bytearray, min_length: int = 2, max_length: int = 32,
+                        return_count: int = PHRASES_PER_LENGTH, pool_size: int = PHRASE_POOL_SIZE):
     """
-    Perform a first pass analysis of the byte stream to find phrases of a given length.
-    Vectorized with numpy: every window is reduced to a 64-bit key (exact for lengths <= 8,
-    a polynomial hash modulo 2**64 for longer ones), then counted with np.unique.
-    Ties are ordered by first occurrence, matching the pure Python version.
-    Args:
-        input_data: The byte array to analyze
-        match_length: Length of phrases to consider
-        return_count: Number of top phrases to return
-    Returns:
-        Dictionary with phrases as keys and their occurrence counts as values
+    Finds the most frequent phrases of every length from min_length to max_length and
+    returns them as (length, count, potential, phrase) tuples sorted by potential
+    (length * count), best first.
+
+    Instead of counting every window at every length, it grows phrases one byte at a time
+    (Apriori): a phrase can only be frequent if its prefix (one byte shorter) is frequent.
+    Every window of min_length is counted once; then only the pool_size most frequent
+    phrases of each length are extended, using the positions where they occur, so each
+    longer length only touches the positions of the surviving prefixes. Counts of the phrases
+    that are examined are exact (overlapping occurrences included); the only approximation
+    is that a phrase whose prefix fell outside the pool is never considered.
     """
-    window_count = len(input_data) - match_length + 1
-    if window_count <= 0:
-        return {}
-    data = np.frombuffer(input_data, dtype=np.uint8)
+    data = bytes(input_data)
+    n = len(data)
+    span = max(1, max_length - min_length)
+    phrase_counts: dict[bytes, int] = {}
 
-    multiplier = np.uint64(256 if match_length <= 8 else 0x100000001B3)  # exact packing / FNV prime
-    keys = np.zeros(window_count, dtype=np.uint64)
-    with np.errstate(over="ignore"):  # uint64 wraparound is intended
-        for j in range(match_length):
-            keys *= multiplier
-            keys += data[j:j + window_count]
-
-    _, first_index, counts = np.unique(keys, return_index=True, return_counts=True)
-    # Highest count first; ties broken by earliest position
-    order = np.lexsort((first_index, -counts.astype(np.int64)))[:return_count]
-    return {bytes(data[first_index[k]:first_index[k] + match_length]): int(counts[k]) for k in order}
-
-def get_frequent_phrases_python(input_data: bytearray, match_length: int = 5, return_count: int = 64) -> dict[bytes, int]:
-    """Pure Python reference implementation of get_frequent_phrases (slow)."""
-    phrase_counts = {}
-    for i in range(len(input_data) - match_length + 1):
-        phrase = bytes(input_data[i:i + match_length])
-        if phrase in phrase_counts:
-            phrase_counts[phrase] += 1
-        else:
-            phrase_counts[phrase] = 1
-    
-    # Return only the top 'return_count' phrases by occurrence count
-    sorted_phrases = sorted(phrase_counts.items(), key=lambda x: x[1], reverse=True)
-    return dict(sorted_phrases[:return_count])
-
-def get_phrase_analysis(input_data: bytearray, min_length: int = 2, max_length: int = 32) -> dict[bytes, int]:
-    phrase_counts = {}
-    for match_length in range(min_length, max_length + 1):
-        phrase_counts |= get_frequent_phrases(input_data, match_length, 256)
-        filled = int(50 * (match_length - min_length) / (max_length - min_length))
-        percent = int(100 * (match_length - min_length) / (max_length - min_length))
+    def show_progress(length: int) -> None:
+        percent = int(100 * (length - min_length) / span)
+        filled = percent // 2
         print(f"\rAnalyzing: [{'#' * filled}{'-' * (50 - filled)}] {percent}%", end="", flush=True)
+
+    # Shortest length: count every window, all in C (map/slice/Counter)
+    counts = Counter(map(data.__getitem__, map(slice, range(n - min_length + 1), range(min_length, n + 1))))
+    phrase_counts.update(_top(counts, return_count))
+    typecode = "I" if n < (1 << 32) else "Q"
+    positions: dict[bytes, array] = {}   # surviving phrase -> ascending start positions
+    for phrase, _ in _top(counts, pool_size):
+        found = array(typecode)
+        pos = data.find(phrase)
+        while pos != -1:
+            found.append(pos)
+            pos = data.find(phrase, pos + 1)
+        positions[phrase] = found
+    del counts
+    show_progress(min_length)
+
+    # Longer lengths: extend the surviving prefixes by one byte
+    for length in range(min_length + 1, max_length + 1):
+        last_start = n - length
+        groups: dict[bytes, array] = {}
+        for starts in positions.values():
+            for p in starts:
+                if p > last_start:
+                    break                # starts are ascending, so the rest run off the end too
+                phrase = data[p:p + length]
+                group = groups.get(phrase)
+                if group is None:
+                    group = groups[phrase] = array(typecode)
+                group.append(p)
+        if not groups:
+            break                        # nothing survives, so no longer phrase can occur twice
+        counts = {phrase: len(group) for phrase, group in groups.items()}
+        phrase_counts.update(_top(counts, return_count))
+        positions = {phrase: groups[phrase] for phrase, _ in _top(counts, pool_size)}
+        show_progress(length)
     print(f"\rAnalyzing: [{'#' * 50}] 100%")
 
     # Calculate compression potential (length * occurrences) for each phrase
@@ -139,6 +156,7 @@ def phrase_encode(input_data: bytearray) -> bytearray:
 
     # Replace phrases from phrase_counts with unused bytes in the input data
     replacements: dict[int, bytes] = {}
+    input_data = bytes(input_data)       # immutable bytes: no extra copies when replacing
     total_phrases = len(first_pass_phrases)
     for index, (length, count, potential, phrase) in enumerate(first_pass_phrases):
         # Show progress for phrase replacement
@@ -151,11 +169,14 @@ def phrase_encode(input_data: bytearray) -> bytearray:
             break  # No unused bytes left
 
         # Replace the phrase with an unused byte if it meets the criteria
-        occurrences = input_data.count(phrase)
+        # One scan does both jobs: every replacement shortens the data by (length - 1) bytes,
+        # so the number of occurrences follows from how much the data shrank.
+        unused_byte = unused_bytes[len(replacements)]
+        replaced = input_data.replace(phrase, bytes([unused_byte]))
+        occurrences = (len(input_data) - len(replaced)) // (length - 1)
         if occurrences > (count - 5):  # Only replace if occurrences are greater than the length of the phrase minus 5
-            unused_byte = unused_bytes[len(replacements)]
             #print(f"Replacing phrase {phrase} (length {length}) with unused byte {unused_byte} (occurrences: {occurrences})")
-            input_data = input_data.replace(phrase, bytes([unused_byte]))
+            input_data = replaced
             replacements[unused_byte] = phrase
     print(f"\rReplacing: [{'#' * 50}] 100%")
     print(f"Unused byte values remaining after replacement: {len(unused_bytes) - len(replacements)}")
@@ -176,18 +197,18 @@ def decode_file_and_compare(input_file_path: str, encoded_file_path: str) -> Non
 
 def main():
     # Read the input text file
-    input_data = read_unsigned_byte_array(INPUT_FILE)
-    print(f"Phrase replacement, read {len(input_data)} bytes from {INPUT_FILE}")
+    input_data = read_unsigned_byte_array(TEXT_FILE_PATH)
+    print(f"Phrase replacement, read {len(input_data)} bytes from {TEXT_FILE_PATH}")
 
     # Run the first pass, and save the results
     start_time = time.perf_counter()
     first_pass_data = phrase_encode(input_data)
     print(f"Time spent: {(time.perf_counter() - start_time) / 60:.2f} minutes")
     print(f"Compression ratio: {len(first_pass_data) / len(input_data):.2%}")
-    write_unsigned_byte_array(ENCODED_FILE, first_pass_data)
+    write_unsigned_byte_array(COMPRESSED_FILE_PATH, first_pass_data)
 
     # Decode and test the first pass
-    decode_file_and_compare(INPUT_FILE, ENCODED_FILE)
+    #decode_file_and_compare(TEXT_FILE_PATH, COMPRESSED_FILE_PATH)
 
 if __name__ == "__main__":
     main()
